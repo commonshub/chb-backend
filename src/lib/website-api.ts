@@ -448,6 +448,7 @@ async function payBook(client: Client, c: Ctx, b: Json): Promise<Answer & { char
   const tz = c.settings.guild?.timezone || "Europe/Brussels";
   const title = str(b, "title", 100) ?? (guestName ? `${guestName} (guest of ${c.name})` : "Room booking");
   if (isNaN(end.getTime() - start.getTime()) || end <= start) return fail("Choose a valid time.");
+  const notes = str(b, "notes", 1000);
   if (c.test) {
     const invoiceFor = () =>
       createInvoice(odoo, {
@@ -463,14 +464,14 @@ async function payBook(client: Client, c: Ctx, b: Json): Promise<Answer & { char
   }
   // Their organisation's room credits, when it has some for this room that week (lib/room-credits.ts).
   const credits = typeof to === "number" ? await creditsFor(c, odoo, to, product, start) : null;
-  if (!credits) return await payBookWith(client, c, odoo, to, product, start, end, title, guestName, guestEmail, null);
+  if (!credits) return await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, null);
   return await withCreditLock(credits.companyId, async () => {
     const hours = (end.getTime() - start.getTime()) / 3600000;
     const used = await creditsUsed(c, credits, start).catch(() => null);
     if (used === null) return fail("We couldn't check your organisation's room credits right now. Nothing was booked; please try again.", 503);
     const s = split(credits.perWeek, used, hours);
-    if (s.covered <= 0) return await payBookWith(client, c, odoo, to, product, start, end, title, guestName, guestEmail, null);
-    const r = await payBookWith(client, c, odoo, to, product, start, end, title, guestName, guestEmail, { credits, ...s });
+    if (s.covered <= 0) return await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, null);
+    const r = await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, { credits, ...s });
     if (r.body.ok) {
       const when = `${fmtDay(start, tz)} ${fmtHm(start, tz)}–${fmtHm(end, tz)}`;
       const inv = r.body.invoice as Invoice | null | undefined;
@@ -499,7 +500,7 @@ async function creditsUsed(c: Ctx, credits: Credits, at: Date): Promise<number> 
 
 type CreditUse = { credits: Credits; covered: number; overflow: number; leftAfter: number };
 
-async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | "self", product: Product, start: Date, end: Date, title: string, guestName: string | undefined, guestEmail: string | undefined, use: CreditUse | null): Promise<Answer & { charged?: boolean }> {
+async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | "self", product: Product, start: Date, end: Date, title: string, notes: string | undefined, guestName: string | undefined, guestEmail: string | undefined, use: CreditUse | null): Promise<Answer & { charged?: boolean }> {
   const tz = c.settings.guild?.timezone || "Europe/Brussels";
   const when = `${fmtDay(start, tz)} ${fmtHm(start, tz)}–${fmtHm(end, tz)}`;
   let invoice: Invoice | null = null;
@@ -523,6 +524,7 @@ async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | 
     start,
     end,
     title,
+    ...(notes ? { notes } : {}),
     ...(guestName ? { guest: { name: guestName, ...(guestEmail ? { email: guestEmail } : {}) } } : {}),
     via: "website",
     ...(use ? { credits: { hours: use.covered, line: creditLine(use.credits, use.covered, use.leftAfter), mark: creditMark(use.credits.companyId, use.covered) } } : {}),
@@ -716,6 +718,7 @@ async function book(client: Client, c: Ctx, b: Json): Promise<Answer & { charged
     start,
     end,
     title: str(b, "title", 100) ?? (guestName ? `${guestName} (guest of ${c.name})` : "Room booking"),
+    ...(str(b, "notes", 1000) ? { notes: str(b, "notes", 1000) } : {}),
     ...(guestName ? { guest: { name: guestName, ...(guestEmail ? { email: guestEmail } : {}) } } : {}),
     via: "website",
   });

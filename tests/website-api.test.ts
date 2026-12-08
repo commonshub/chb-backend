@@ -300,6 +300,24 @@ Deno.test("/api/website/book: a guest booking answers with the guest, emailed or
   });
 });
 
+Deno.test("/api/website/book: what they told us (people, options, notes) goes to the booking and into the event", async () => {
+  await withEnv(async () => {
+    // deno-lint-ignore no-explicit-any
+    let got: any;
+    baseDeps({ roomBooking: async (p) => ((got = p), { ok: true, eventId: "ev9", price: 2, hash: HASH, txUrl: "t", balanceAfter: 5, invited: false, emailed: true }) });
+    const start = future(12).toISOString(), end = future(14).toISOString();
+    await post("book", { requestId: "req-book-0004", room: "mushroom", start, end, notes: "12 people · Projector, Coffee & tea\nWe bring our own cake." });
+    expect(got.notes).toBe("12 people · Projector, Coffee & tea\nWe bring our own cake.");
+  });
+  // deno-lint-ignore no-explicit-any
+  let event: any;
+  const common = { conflicts: async () => [], burn: async () => ({ ok: true as const, hash: HASH, balanceAfter: 5 }), annotate: async () => true, doorLink: async () => "https://door/open?sig=1", email: async () => ({ id: "x" }), roomImage: async () => undefined, invalidate: () => {} };
+  _setRoomBookingDeps({ ...common, createEvent: async (_cal: string, e: unknown) => ((event = e), { invited: false, eventId: "ev3" }) });
+  await executeRoomBooking({ ...roomReq(), notes: "12 people · Projector" });
+  expect(event.description).toContain("12 people · Projector");
+  _setRoomBookingDeps();
+});
+
 Deno.test("/api/website/availability: price for the span, refusals with a reason", async () => {
   await withEnv(async () => {
     baseDeps({ conflicts: async () => [] });
