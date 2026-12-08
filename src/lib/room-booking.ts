@@ -73,6 +73,8 @@ export type RoomBookingRequest = {
   start: Date;
   end: Date;
   title: string;
+  /** What the booker told us on the website: how many people, options, notes. Written into the event. */
+  notes?: string;
   guest?: { name: string; email?: string };
   eventUrl?: string;
   via: "website";
@@ -248,6 +250,7 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
 
   const now = new Date();
   const description = `Booked by ${p.booker.name}${onDiscord ? ` (@${p.booker.username})` : ""}${guest ? ` on behalf of ${guest.name} (guest)` : ""} on the website on ${dayLabel(now, tz)} at ${hm(now, tz)} for ${amount}\n` +
+    (p.notes ? `\n${p.notes}\n\n` : "") +
     (p.credits ? `${p.credits.line}\n${p.credits.mark}\n` : "") +
     (invoiced ? `Paid in euros: invoice ${paid.hash}, €${price.toFixed(2)} incl. VAT.\n` : eur ? "" : `${calendarPaidLine(price, token.symbol)}${calendarTermsLine(token.symbol)}`) +
     (reportUrl ? `\n${reportUrl}` : "") +
