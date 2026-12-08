@@ -114,7 +114,7 @@ Deno.test("a test user signs in against the test Odoo, whose partner is made if 
   let code = "";
   _setLoginDeps({ odoo: () => prod, testOdoo: () => t.odoo, send: async (_to, c) => void (code = c), code: () => "654321" });
   try {
-    expect(await requestCode(TEST)).toEqual({ ok: true });
+    expect(await requestCode(TEST)).toEqual({ ok: true, sent: true });
     expect(code).toBe("654321");
     expect(t.created).toMatchObject([{ name: "Test user", email: TEST }]);
     expect(await verifyCode(TEST, "654321")).toEqual({ ok: true, partner: { id: 9000, name: "Test user", email: TEST, test: true } });
