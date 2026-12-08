@@ -4,7 +4,8 @@
  * line), VIES lookups, and the website endpoints that book a room or coworking with an invoice.
  */
 import { expect } from "@std/expect/expect";
-import { checkOrgInput, createInvoice, listOrgs, lookupVat, parseViesAddress, quote, roomLine, saveOrg } from "../src/lib/euro-billing.ts";
+import { addPartner, checkOrgInput, createInvoice, listOrgs, lookupVat, parseViesAddress, quote, roomLine, saveOrg, searchCompanies } from "../src/lib/euro-billing.ts";
+import { swrCache } from "../src/lib/swr-cache.ts";
 import { _setWebsiteDeps, handleWebsiteRequest } from "../src/lib/website-api.ts";
 import { _setRoomBookingDeps } from "../src/lib/room-booking.ts";
 import { MEMBER_ROLE_BY_GUILD } from "../src/lib/community-roles.ts";
@@ -481,4 +482,91 @@ Deno.test("unlimited coworking: the website endpoints", async () => {
     expect(r).toMatchObject({ ok: true, subscription: { name: "S00300" }, invoice: { total: 50.82 } });
     expect((await (await post("account", {})).json()).coworkSubscription).toMatchObject({ name: "S00300", monthly: 100, period: "month" });
   });
+});
+
+Deno.test("someone to book for: a contact of an organisation in Odoo, invoiced to it; the member doesn't become its contact", async () => {
+  await withDataDir(async () => {
+    const { odoo, partners } = fakeOdoo();
+    partners[50] = { id: 50, name: "Big Coop", email: "accounts@bigcoop.example", is_company: true, street: "Rue C 3", zip: "1000", city: "Brussels", country_code: "BE", vat: "BE0999999999", type: "contact", parent_id: false, active: true };
+    const r = await addPartner(odoo, GUILD, USER, { name: "Alice", email: "alice@bigcoop.example", organisation: { id: 50 } });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.org).toMatchObject({ id: 50, name: "Big Coop", person: { name: "Alice", email: "alice@bigcoop.example" } });
+    const alice = partners[r.org.person!.id];
+    expect(alice).toMatchObject({ name: "Alice", email: "alice@bigcoop.example", parent_id: [50, "parent"], type: "contact" });
+    expect(partners[7].parent_id).toBe(false); // the member (Xavier) is not made a contact of Big Coop
+    // Added again: the same contact, not a second one.
+    const again = await addPartner(odoo, GUILD, USER, { name: "Alice B.", email: "ALICE@bigcoop.example", organisation: { id: 50 } });
+    expect(again.ok && again.org.person!.id).toBe(r.org.person!.id);
+    const mine = await listOrgs(odoo, GUILD, USER, "xavier@example.org");
+    expect(mine.filter((o) => o.id === 50)).toHaveLength(1); // one entry: the person with their organisation
+    expect(mine.find((o) => o.id === 50)?.person?.name).toBe("Alice B.");
+    expect(mine.find((o) => o.self)?.id).toBe(7);
+    expect(await listOrgs(odoo, GUILD, "999999999999", "other@example.org")).toEqual([]);
+  });
+});
+
+Deno.test("someone to book for: a new organisation needs its VAT number and address; one already in Odoo is reused", async () => {
+  await withDataDir(async () => {
+    const { odoo, partners } = fakeOdoo();
+    expect(await addPartner(odoo, GUILD, USER, { name: "Bob", email: "bob@new.example", organisation: { name: "New ASBL", vat: "" } }).then((x) => (x.ok ? "ok" : x.error))).toMatch(/VAT/);
+    expect(await addPartner(odoo, GUILD, USER, { name: "Bob", email: "bob@new.example", organisation: { name: "New ASBL", vat: "BE0111222333" } }).then((x) => (x.ok ? "ok" : x.error))).toMatch(/address/);
+    const r = await addPartner(odoo, GUILD, USER, { name: "Bob", email: "bob@new.example", organisation: { name: "New ASBL", vat: "be 0111.222.333", address: { street: "Rue D 4", zip: "1060", city: "Saint-Gilles", country: "BE" } } });
+    if (!r.ok) throw new Error(r.error);
+    expect(partners[r.org.id]).toMatchObject({ name: "New ASBL", vat: "BE0111222333", is_company: true, email: "bob@new.example", city: "Saint-Gilles" });
+    const before = Object.keys(partners).length;
+    const same = await addPartner(odoo, GUILD, "999999999999", { name: "Carol", email: "carol@new.example", organisation: { name: "Whatever", vat: "BE0111222333" } });
+    expect(same.ok && same.org.id).toBe(r.org.id);
+    expect(Object.keys(partners).length).toBe(before + 1); // only Carol, as its contact
+  });
+});
+
+Deno.test("someone to book for without an organisation: invoiced themselves, shown as typed, never read back from Odoo", async () => {
+  await withDataDir(async () => {
+    const { odoo, partners, calls } = fakeOdoo();
+    partners[60] = { id: 60, name: "Dana Secret-Name", email: "dana@example.org", is_company: false, type: "contact", parent_id: false, active: true, street: "Private 1", zip: "1000", city: "Brussels" };
+    expect(await addPartner(odoo, GUILD, USER, { name: "Dana", email: "nope", organisation: null }).then((x) => (x.ok ? "ok" : x.error))).toMatch(/email/);
+    const r = await addPartner(odoo, GUILD, USER, { name: "Dana", email: "dana@example.org", organisation: null });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.org).toMatchObject({ id: 60, name: "Dana", person: { id: 60, name: "Dana" }, address: { street: "" } });
+    calls.length = 0;
+    const mine = await listOrgs(odoo, GUILD, USER, "xavier@example.org");
+    expect(mine.find((o) => o.id === 60)).toMatchObject({ name: "Dana", email: "dana@example.org" });
+    expect(calls.some((c) => c.method === "read" && (c.args.ids as number[]).includes(60))).toBe(false);
+    const fresh = await addPartner(odoo, GUILD, USER, { name: "Eve", email: "eve@example.org" });
+    expect(fresh.ok && partners[fresh.org.id]).toMatchObject({ name: "Eve", email: "eve@example.org" });
+  });
+});
+
+Deno.test("organisation search: names starting with it first, then words, then anywhere, or the VAT number", () => {
+  const list = [
+    { id: 1, name: "Open Collective Europe", vat: "BE0745695161" },
+    { id: 2, name: "Commons Hub Brussels", vat: "BE0123456789" },
+    { id: 3, name: "The Open Lab", vat: null },
+    { id: 4, name: "Réseau Ouvert", vat: null },
+    { id: 5, name: "Reopening Co", vat: null },
+  ];
+  expect(searchCompanies(list, "o")).toEqual([]);
+  expect(searchCompanies(list, "open").map((c) => c.id)).toEqual([1, 3, 5]);
+  expect(searchCompanies(list, "reseau").map((c) => c.id)).toEqual([4]);
+  expect(searchCompanies(list, "0745 695").map((c) => c.id)).toEqual([1]);
+  expect(searchCompanies(list, "e", 2)).toEqual([]);
+});
+
+Deno.test("swr cache: instant from memory, refreshed in the background once stale; drop waits for fresh", async () => {
+  let t = 0;
+  let n = 0;
+  const cache = swrCache<number>(1000, () => t);
+  const load = () => Promise.resolve(++n);
+  expect(await cache.get("k", load)).toBe(1);
+  t = 500;
+  expect(await cache.get("k", load)).toBe(1);
+  t = 1500;
+  expect(await cache.get("k", load)).toBe(1); // stale: old value now, refresh started
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(await cache.get("k", load)).toBe(2);
+  cache.drop("k");
+  expect(await cache.get("k", load)).toBe(3);
+  cache.stale("k");
+  expect(await cache.get("k", () => Promise.reject(new Error("odoo down")))).toBe(3); // a failed refresh keeps the value
 });
