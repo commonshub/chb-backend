@@ -31,8 +31,9 @@ function setup() {
 
 Deno.test("a code for an address in Odoo, the same answer for one that isn't", async () => {
   const { mails } = setup();
-  expect(await requestCode(" xavier@example.org ")).toEqual({ ok: true });
-  expect(await requestCode("nobody@example.org")).toEqual({ ok: true });
+  // `sent` is for the website only (it never passes it on): one went out to Odoo's partner, none to someone new.
+  expect(await requestCode(" xavier@example.org ")).toEqual({ ok: true, sent: true });
+  expect(await requestCode("nobody@example.org")).toEqual({ ok: true, sent: false });
   expect(mails).toEqual([{ to: "xavier@example.org", code: "123456" }]);
   expect(await requestCode("not an email")).toMatchObject({ ok: false, status: 400 });
 });
@@ -59,11 +60,11 @@ Deno.test("expires after 10 minutes and after 5 wrong tries", async () => {
 
 Deno.test("at most one code a minute and five an hour per address", async () => {
   const { advance, mails } = setup();
-  expect(await requestCode("xavier@example.org")).toEqual({ ok: true });
+  expect(await requestCode("xavier@example.org")).toEqual({ ok: true, sent: true });
   expect(await requestCode("xavier@example.org")).toMatchObject({ ok: false, status: 429 });
   for (let i = 0; i < 4; i++) {
     advance(61_000);
-    expect(await requestCode("xavier@example.org")).toEqual({ ok: true });
+    expect(await requestCode("xavier@example.org")).toEqual({ ok: true, sent: true });
   }
   advance(61_000);
   expect(await requestCode("xavier@example.org")).toMatchObject({ ok: false, status: 429 });
@@ -85,7 +86,7 @@ Deno.test("routed under /api/website/login, with the website's token", async () 
     const call = (path: string, body: unknown, token = "t".repeat(64)) =>
       handleWebsiteRequest(new Request(`http://bot${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body) }), path, null);
     expect((await call("/api/website/login/code", { email: "xavier@example.org" }, "x".repeat(64))).status).toBe(401);
-    expect(await (await call("/api/website/login/code", { email: "xavier@example.org" })).json()).toEqual({ ok: true });
+    expect(await (await call("/api/website/login/code", { email: "xavier@example.org" })).json()).toEqual({ ok: true, sent: true });
     expect(await (await call("/api/website/login/verify", { email: "xavier@example.org", code: "123456" })).json()).toEqual({ ok: true, partner: { id: 7, name: "Xavier", email: "xavier@example.org" } });
   } finally {
     Deno.env.delete("WEBSITE_API_TOKEN");

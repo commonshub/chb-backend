@@ -113,8 +113,12 @@ async function sha256(s: string): Promise<string> {
 
 type Result<T> = { ok: true } & T | { ok: false; error: string; status: number };
 
-/** Email a code if Odoo knows the address. The same answer either way. */
-export async function requestCode(rawEmail: unknown): Promise<Result<Record<never, never>>> {
+/**
+ * Email a code if Odoo knows the address. `sent` says whether one went out: only the website sees
+ * it (the bearer-protected API), to send its own code to someone new (a room booking request); it
+ * must never pass it on to the browser, which gets the same answer either way.
+ */
+export async function requestCode(rawEmail: unknown): Promise<Result<{ sent: boolean }>> {
   const email = normalizeLoginEmail(rawEmail);
   if (!email) return { ok: false, error: "That email address doesn't look valid.", status: 400 };
   const odoo = odooFor(email);
@@ -126,7 +130,7 @@ export async function requestCode(rawEmail: unknown): Promise<Result<Record<neve
   sent.set(email, [...recent, now]);
 
   const partner = await loginPartner(odoo, email);
-  if (!partner) return { ok: true }; // nothing sent, nothing said
+  if (!partner) return { ok: true, sent: false }; // nothing sent; the browser is told nothing either
   const code = deps.code();
   pending.set(email, { hash: await sha256(`${email}:${code}`), expires: now + CODE_TTL_MS, attempts: 0 });
   try {
@@ -136,7 +140,7 @@ export async function requestCode(rawEmail: unknown): Promise<Result<Record<neve
     console.error("[email-login] could not send the code:", (error as Error)?.message || error);
     return { ok: false, error: "We couldn't send the email right now: try again in a moment, or use Discord.", status: 502 };
   }
-  return { ok: true };
+  return { ok: true, sent: true };
 }
 
 /** Check the code; on success the partner, and the code can't be used again. */
