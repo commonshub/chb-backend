@@ -32,7 +32,8 @@ import { euroHistory, personContacts } from "./euro-history.ts";
 import { addressFinder, discordIds, parseMail, reachable, sendMail } from "./member-mail.ts";
 import { COWORK_MONTHLY_EUR, COWORK_YEARLY_EUR, myCoworkSubscription, subscribeCowork, switchToYearly, unpaidInvoices } from "./cowork-subscription.ts";
 import { activeOn, cancelCreditBooking, type Credits, creditLine, creditMark, creditsOf, coversRoom, logOnCompany, myCreditBookings, recordCreditBooking, split, usedHours, weekOf, withCreditLock } from "./room-credits.ts";
-import { CANCELLATION_POLICY, cancelBooking, cardPaidInvoiceIds, companyIdOf, coworkLine, createInvoice, type Invoice, listOrgs, lookupVat, MEMBER_DISCOUNT, myBookings, type OrgInput, quote, recordBookingEvent, recordCardPayment, roomLine, saveOrg, selfPartner, VAT_RATE } from "./euro-billing.ts";
+import { swrCache } from "./swr-cache.ts";
+import { CANCELLATION_POLICY, cancelBooking, cardPaidInvoiceIds, companyIdOf, coworkLine, addPartner, allCompanies, type CompanyHit, createInvoice, type Invoice, listOrgs, type Org, type PartnerInput, searchCompanies, lookupVat, MEMBER_DISCOUNT, myBookings, type OrgInput, quote, recordBookingEvent, recordCardPayment, roomLine, saveOrg, selfPartner, VAT_RATE } from "./euro-billing.ts";
 import type { GuildSettings, Product, Token } from "../types.ts";
 
 type Json = Record<string, unknown>;
@@ -384,10 +385,46 @@ async function subscribeCoworkEndpoint(c: Ctx, b: Json): Promise<Answer & { char
   return { ...ok({ subscription: { name: r.subscription.name, since: r.subscription.since, nextInvoice: r.subscription.nextInvoice, monthly: r.subscription.monthly, period: r.subscription.period, amount: r.subscription.amount }, invoice: r.invoice }), charged: true };
 }
 
+// A member's organisations and the organisations in Odoo, kept in memory and refreshed hourly in
+// the background, so the booking form never waits on Odoo (only the very first read does).
+const HOUR = 60 * 60_000;
+const orgsCache = swrCache<Org[]>(HOUR);
+const companiesCache = swrCache<CompanyHit[]>(HOUR);
+const orgsKey = (c: Ctx) => `orgs|${c.test ? "test" : "prod"}|${c.guildId}|${c.userId}|${c.email ?? ""}`;
+const companiesKey = (c: Ctx) => `companies|${c.test ? "test" : "prod"}`;
+
 async function orgs(c: Ctx): Promise<Answer> {
   const odoo = needOdoo(c);
   if (!isOdoo(odoo)) return odoo;
-  return ok({ orgs: await listOrgs(odoo, c.guildId, c.userId, c.email), me: { name: c.name, email: c.email ?? null } });
+  // Warm the organisations search too: the next thing the member may do is add someone.
+  companiesCache.get(companiesKey(c), () => allCompanies(odoo)).catch(() => {});
+  return ok({ orgs: await orgsCache.get(orgsKey(c), () => listOrgs(odoo, c.guildId, c.userId, c.email)), me: { name: c.name, email: c.email ?? null } });
+}
+
+/** Organisations in Odoo matching what the member types (name and VAT number only). */
+async function companies(c: Ctx, b: Json): Promise<Answer> {
+  const odoo = needOdoo(c);
+  if (!isOdoo(odoo)) return odoo;
+  const q = str(b, "q", 80) ?? "";
+  return ok({ companies: searchCompanies(await companiesCache.get(companiesKey(c), () => allCompanies(odoo)), q) });
+}
+
+/** Someone to book for: a person, with or without their organisation. */
+async function partner(c: Ctx, b: Json): Promise<Answer> {
+  const odoo = needOdoo(c);
+  if (!isOdoo(odoo)) return odoo;
+  const orgId = Number(str(b, "orgId", 12));
+  const orgName = str(b, "orgName", 120);
+  const input: PartnerInput = {
+    name: str(b, "name", 60) ?? "",
+    email: str(b, "email", 200) ?? "",
+    organisation: Number.isInteger(orgId) && orgId > 0 ? { id: orgId } : orgName ? { name: orgName, vat: str(b, "vat", 20) ?? "", ...(str(b, "street", 120) ? { address: addr(b, "") } : {}) } : null,
+  };
+  const r = await addPartner(odoo, c.guildId, c.userId, input);
+  if (!r.ok) return fail(r.error, r.status);
+  orgsCache.drop(orgsKey(c));
+  if (!(input.organisation && "id" in input.organisation)) companiesCache.stale(companiesKey(c));
+  return ok({ org: r.org });
 }
 
 const addr = (b: Json, prefix: string) => ({
@@ -411,6 +448,10 @@ async function org(c: Ctx, b: Json): Promise<Answer> {
     lang: str(b, "lang", 5),
   };
   const r = await saveOrg(odoo, c.guildId, c.userId, c.email, input);
+  if (r.ok) {
+    orgsCache.drop(orgsKey(c));
+    companiesCache.stale(companiesKey(c));
+  }
   return r.ok ? ok({ org: r.org }) : fail(r.error, r.status);
 }
 
@@ -793,7 +834,7 @@ export async function handleWebsiteRequest(req: Request, path: string, client: C
       return reply(fail("Could not send the email right now.", 502));
     }
   }
-  if (!["options", "availability", "cowork", "guestpass", "book", "orgs", "org", "vat", "paybook", "paycowork", "mine", "paid", "cancelbooking", "account", "subscribecowork", "history", "unpaid", "switchyearly"].includes(endpoint)) return reply(fail("Not found", 404));
+  if (!["options", "availability", "cowork", "guestpass", "book", "orgs", "org", "vat", "paybook", "paycowork", "mine", "paid", "cancelbooking", "account", "subscribecowork", "history", "unpaid", "switchyearly", "partner", "companies"].includes(endpoint)) return reply(fail("Not found", 404));
   try {
     const c = await context(client, body);
     if (isAnswer(c)) return reply(c);
@@ -808,6 +849,8 @@ export async function handleWebsiteRequest(req: Request, path: string, client: C
     if (endpoint === "history") return reply(ok({ euros: await euroHistory(c.odoo, { email: c.email, discordId: c.member ? c.userId : undefined, stripe: !c.test }) }));
     if (endpoint === "subscribecowork") return reply(await subscribeCoworkEndpoint(c, body));
     if (endpoint === "org") return reply(await org(c, body));
+    if (endpoint === "partner") return reply(await partner(c, body));
+    if (endpoint === "companies") return reply(await companies(c, body));
     if (endpoint === "vat") return reply(await vat(body));
     if (endpoint === "mine") return reply(await mine(c, body));
     if (endpoint === "cancelbooking") return reply(await cancelRoom(c, body));
@@ -821,7 +864,10 @@ export async function handleWebsiteRequest(req: Request, path: string, client: C
       : endpoint === "paycowork"
       ? () => payCowork(c, body)
       : () => book(client!, c, body);
-    return reply(await once(c.guildId, c.userId, body.requestId, run));
+    const answer = await once(c.guildId, c.userId, body.requestId, run);
+    // Paying in euros can add the member's own partner in Odoo: their organisations, refreshed.
+    if (endpoint.startsWith("pay") || endpoint === "subscribecowork") orgsCache.stale(orgsKey(c));
+    return reply(answer);
   } catch (error) {
     console.error(`[website-api] ${endpoint} failed:`, error);
     return reply(fail("Something went wrong on our side. Nothing was charged unless you got a confirmation; please try again.", 500));

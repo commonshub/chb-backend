@@ -67,6 +67,12 @@ export type Org = {
   existing?: boolean;
   /** The company the member is a contact of in Odoo (their partner's parent): theirs to invoice, not to edit here. */
   contact?: boolean;
+  /**
+   * Someone the member books for (added with addPartner): a contact of this organisation, or, when
+   * person.id is the org's own id, someone invoiced themselves. Their name and email are as the
+   * member typed them (not read back from Odoo).
+   */
+  person?: { id: number; name: string; email: string };
 };
 
 export const LANGS = ["en_GB", "fr_BE", "nl_BE"] as const;
@@ -107,6 +113,30 @@ export async function userOrgIds(guildId: string, userId: string): Promise<numbe
   return (await readOrgIds(guildId))[userId] ?? [];
 }
 
+/** The people a member added to book for: partnerId is invoiced, contactId is the person (the same for someone without an organisation). */
+type PersonLink = { partnerId: number; contactId: number; name: string; email: string };
+const contactsFile = (guildId: string) => `${getEnv("DATA_DIR") || "/data"}/${guildId}/invoice-contacts.json`;
+
+async function readContacts(guildId: string): Promise<Record<string, PersonLink[]>> {
+  try {
+    return JSON.parse(await Deno.readTextFile(contactsFile(guildId)));
+  } catch {
+    return {};
+  }
+}
+
+export async function userContacts(guildId: string, userId: string): Promise<PersonLink[]> {
+  return (await readContacts(guildId))[userId] ?? [];
+}
+
+async function addContact(guildId: string, userId: string, link: PersonLink) {
+  const all = await readContacts(guildId);
+  all[userId] = [...(all[userId] ?? []).filter((l) => !(l.partnerId === link.partnerId && l.contactId === link.contactId)), link];
+  const path = contactsFile(guildId);
+  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  await Deno.writeTextFile(path, JSON.stringify(all, null, 2));
+}
+
 type Partner = {
   id: number;
   name: string;
@@ -120,8 +150,9 @@ type Partner = {
   type?: string;
   parent_id?: [number, string] | false;
   lang?: string | false;
+  is_company?: boolean;
 };
-const PARTNER_FIELDS = ["id", "name", "vat", "email", "street", "zip", "city", "country_id", "country_code", "type", "parent_id", "lang"];
+const PARTNER_FIELDS = ["id", "name", "vat", "email", "street", "zip", "city", "country_id", "country_code", "type", "parent_id", "lang", "is_company"];
 const s = (v: string | false | undefined | null) => (typeof v === "string" ? v : "");
 const addressOf = (p: Partner): Address => ({ street: s(p.street), zip: s(p.zip), city: s(p.city), country: s(p.country_code) || "BE" });
 
@@ -168,15 +199,117 @@ export const companyIdOf = (me: Pick<Partner, "id" | "parent_id"> | null): numbe
  */
 export async function listOrgs(odoo: OdooCall, guildId: string, userId: string, email: string | undefined): Promise<Org[]> {
   const ids = await userOrgIds(guildId, userId);
+  const people = await userContacts(guildId, userId);
+  // Someone invoiced themselves: shown as the member typed them, their partner never read here.
+  const individuals = new Set(people.filter((l) => l.partnerId === l.contactId).map((l) => l.partnerId));
   const me = await selfPartner(odoo, email);
   const company = companyIdOf(me);
-  const all = [...ids, ...(company && !ids.includes(company) ? [company] : [])];
+  const all = [...ids, ...(company && !ids.includes(company) ? [company] : [])].filter((id) => !individuals.has(id));
   const partners = all.length
     ? ((await odoo("res.partner", "read", { ids: all, fields: PARTNER_FIELDS })) as Partner[])
     : [];
-  const orgs = await Promise.all(partners.map(async (p) => ({ ...(await toOrg(odoo, p)), ...(p.id === company && !ids.includes(p.id) ? { contact: true } : {}) })));
+  const byId = new Map(await Promise.all(partners.map(async (p) => [p.id, { ...(await toOrg(odoo, p)), ...(p.id === company && !ids.includes(p.id) ? { contact: true } : {}) }] as const)));
+  // An organisation with people the member books for: one entry per person (the person and the organisation).
+  const withPeople = new Set(people.filter((l) => !individuals.has(l.partnerId) && byId.has(l.partnerId)).map((l) => l.partnerId));
+  const orgs: Org[] = [...byId.values()].filter((o) => !withPeople.has(o.id));
+  for (const l of people) {
+    const person = { id: l.contactId, name: l.name, email: l.email };
+    if (individuals.has(l.partnerId)) orgs.push({ id: l.partnerId, name: l.name, vat: null, email: l.email, address: { street: "", zip: "", city: "", country: "BE" }, billing: null, lang: DEFAULT_LANG, person });
+    else if (byId.has(l.partnerId)) orgs.push({ ...byId.get(l.partnerId)!, person });
+  }
   if (me && !all.includes(me.id)) orgs.push(await toOrg(odoo, me, true));
   return orgs;
+}
+
+export type PartnerInput = {
+  name: string;
+  email: string;
+  /** An organisation in Odoo (picked from the search), or a new one (its VAT number, and its address when VIES has none). */
+  organisation?: { id: number } | { name: string; vat: string; address?: Address } | null;
+};
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/**
+ * Someone a member books for: with an organisation, a contact of it (the organisation is invoiced
+ * and added to the member's organisations, the member does not become its contact); without, a
+ * partner of their own, invoiced themselves. An existing organisation (same VAT number) or
+ * person (same email) is reused, never duplicated, and never read back to the member.
+ */
+export async function addPartner(odoo: OdooCall, guildId: string, userId: string, input: PartnerInput): Promise<{ ok: true; org: Org } | { ok: false; error: string; status: number }> {
+  const name = input.name.trim();
+  const email = input.email.trim();
+  if (!name) return { ok: false, error: "Give their name.", status: 400 };
+  if (!EMAIL_RE.test(email)) return { ok: false, error: "Their email address doesn't look valid.", status: 400 };
+  const o = input.organisation;
+  let companyId: number | null = null;
+  if (o && "id" in o) {
+    const [p] = (await odoo("res.partner", "read", { ids: [o.id], fields: PARTNER_FIELDS })) as Partner[];
+    if (!p || !p.is_company) return { ok: false, error: "That organisation isn't in our books anymore: type its name again.", status: 404 };
+    companyId = p.id;
+  } else if (o) {
+    const orgName = o.name.trim();
+    const vat = cleanVat(o.vat);
+    if (!orgName) return { ok: false, error: "Give the organisation's name.", status: 400 };
+    if (!/^[A-Z]{2}[A-Z0-9]{2,13}$/.test(vat)) return { ok: false, error: "Give the organisation's VAT number (e.g. BE0123456789): we need it to invoice them.", status: 400 };
+    const same = ((await odoo("res.partner", "search_read", { domain: [["vat", "=ilike", likeLiteral(vat)], ["is_company", "=", true], ["active", "=", true]], fields: ["id"], order: "id asc", limit: 1 })) as { id: number }[])[0];
+    if (same) companyId = same.id;
+    else {
+      const a = o.address;
+      if (!a || !a.street.trim() || !a.zip.trim() || !a.city.trim()) return { ok: false, error: "Give the organisation's address: street, postcode and city.", status: 400 };
+      companyId = ((await odoo("res.partner", "create", {
+        vals_list: [{ name: orgName, vat, email, street: a.street.trim(), zip: a.zip.trim(), city: a.city.trim(), country_id: await countryId(odoo, a.country || vat.slice(0, 2)), is_company: true, lang: DEFAULT_LANG }],
+      })) as number[])[0];
+    }
+  }
+
+  if (companyId) {
+    const known = ((await odoo("res.partner", "search_read", { domain: [["parent_id", "=", companyId], ["email", "=ilike", likeLiteral(email)], ["is_company", "=", false], ["active", "=", true]], fields: ["id"], limit: 1 })) as { id: number }[])[0];
+    const contactId = known?.id ?? ((await odoo("res.partner", "create", { vals_list: [{ name, email, parent_id: companyId, type: "contact", lang: DEFAULT_LANG }] })) as number[])[0];
+    await addOrgId(guildId, userId, companyId);
+    await addContact(guildId, userId, { partnerId: companyId, contactId, name, email });
+    const [p] = (await odoo("res.partner", "read", { ids: [companyId], fields: PARTNER_FIELDS })) as Partner[];
+    return { ok: true, org: { ...(await toOrg(odoo, p)), person: { id: contactId, name, email } } };
+  }
+
+  const known = ((await odoo("res.partner", "search_read", { domain: [["email", "=ilike", likeLiteral(email)], ["is_company", "=", false], ["parent_id", "=", false], ["active", "=", true]], fields: ["id"], limit: 1 })) as { id: number }[])[0];
+  const id = known?.id ?? ((await odoo("res.partner", "create", { vals_list: [{ name, email, lang: DEFAULT_LANG }] })) as number[])[0];
+  await addOrgId(guildId, userId, id);
+  await addContact(guildId, userId, { partnerId: id, contactId: id, name, email });
+  return { ok: true, org: { id, name, vat: null, email, address: { street: "", zip: "", city: "", country: "BE" }, billing: null, lang: DEFAULT_LANG, person: { id, name, email } } };
+}
+
+// ── Organisations in Odoo (the search when adding someone) ─────────────────
+
+export type CompanyHit = { id: number; name: string; vat: string | null };
+
+/** Every active organisation in Odoo: its name and VAT number only. */
+export async function allCompanies(odoo: OdooCall): Promise<CompanyHit[]> {
+  const rows = (await odoo("res.partner", "search_read", { domain: [["is_company", "=", true], ["active", "=", true]], fields: ["id", "name", "vat"], order: "name asc", limit: 20000 })) as Array<{ id: number; name: string | false; vat: string | false }>;
+  return rows.filter((r) => typeof r.name === "string" && r.name.trim()).map((r) => ({ id: r.id, name: (r.name as string).trim(), vat: s(r.vat) || null }));
+}
+
+const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** The organisations matching what was typed (2 characters at least): names starting with it first, then a word, then anywhere; or the VAT number. */
+export function searchCompanies(list: CompanyHit[], q: string, limit = 8): CompanyHit[] {
+  const n = fold(q.trim());
+  if (n.length < 2) return [];
+  const v = cleanVat(q);
+  const rank = (c: CompanyHit) => {
+    const name = fold(c.name);
+    if (name.startsWith(n)) return 0;
+    if (name.split(/[\s\-&.,()/]+/).some((w) => w.startsWith(n))) return 1;
+    if (name.includes(n)) return 2;
+    if (v.length >= 4 && c.vat && cleanVat(c.vat).includes(v)) return 3;
+    return -1;
+  };
+  return list
+    .map((c) => [rank(c), c] as const)
+    .filter(([r]) => r >= 0)
+    .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name))
+    .slice(0, limit)
+    .map(([, c]) => c);
 }
 
 async function countryId(odoo: OdooCall, code: string): Promise<number | false> {
