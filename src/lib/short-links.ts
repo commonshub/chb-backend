@@ -74,3 +74,25 @@ export async function resolveShortLink(code: string, now = new Date()): Promise<
   const e = (await load())[code];
   return e && new Date(e.expiresAt).getTime() >= now.getTime() ? e.url : null;
 }
+
+/** What a pass link is, for a link preview: no names, no signature, nothing to open the door with. */
+export interface PassSummary {
+  kind: "coworking" | "room";
+  /** Coworking: "half-day" or "day". */
+  length?: "half-day" | "day";
+  room?: string;
+  /** Unix seconds, and minutes: the booking itself (the door opens a little before and after). */
+  startTime: number;
+  duration: number;
+}
+
+/** The summary of a pass page url (/pass#…), or null for anything else (a door link, a shift). */
+export function passSummary(url: string): PassSummary | null {
+  const i = url.indexOf("#");
+  if (i < 0 || !/\/pass\/?$/.test(url.slice(0, i).replace(/\?.*$/, ""))) return null;
+  const q = new URLSearchParams(url.slice(i + 1));
+  const startTime = Number(q.get("startTime")), duration = Number(q.get("duration"));
+  if (!Number.isFinite(startTime) || !(duration > 0)) return null;
+  if (q.get("pass") === "room") return { kind: "room", room: (q.get("room") || "A room").slice(0, 80), startTime, duration };
+  return { kind: "coworking", length: q.get("pass") === "day" ? "day" : "half-day", startTime, duration };
+}

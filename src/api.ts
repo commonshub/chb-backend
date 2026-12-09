@@ -4,7 +4,7 @@
  */
 
 import { burnTokensFrom, getBalance, SupportedChain } from "./lib/blockchain.ts";
-import { redirectFor, resolveShortLink } from "./lib/short-links.ts";
+import { passSummary, redirectFor, resolveShortLink } from "./lib/short-links.ts";
 import { getAccountAddressFromDiscordUserId } from "./lib/citizenwallet.ts";
 import { GoogleCalendarClient } from "./lib/googlecalendar.ts";
 import { loadGuildFile, loadGuildSettings } from "./lib/utils.ts";
@@ -644,6 +644,13 @@ async function handleRequest(req: Request): Promise<Response> {
       uptime: Math.floor((Date.now() - startTime.getTime()) / 1000),
       startedAt: startTime.toISOString(),
     });
+  } else if (/^\/p\/[A-Za-z0-9]{6,8}\/summary$/.test(path) && req.method === "GET") {
+    // For the website's link preview (og:image): what the pass is and when, never who.
+    const target = await resolveShortLink(path.split("/")[2]);
+    const summary = target && passSummary(target);
+    return summary
+      ? Response.json(summary, { headers: { "Cache-Control": "public, max-age=300" } })
+      : new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
   } else if (path.startsWith("/p/") && req.method === "GET") {
     // A short pass link (commonshub.brussels/booking/<code> forwards here): on to the full pass page.
     const code = path.slice(3);
