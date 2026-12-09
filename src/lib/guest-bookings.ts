@@ -8,6 +8,7 @@
  */
 
 import { getEnv } from "./utils.ts";
+import { shortLink } from "./short-links.ts";
 import { fetchRoomImage, type RoomRates, sendBookingConfirmation } from "./booking-email.ts";
 import { bookingReason, buildDoorLink } from "./door-link.ts";
 
@@ -130,7 +131,7 @@ export async function notifyGuestBookingChanged(
       priceTotal: change.priceTotal,
       eventUrl: change.eventUrl,
       sequence: updated.sequence,
-      doorLinks: [doorLink],
+      doorLinks: [doorLink && (await shortLink(doorLink, change.end))],
     });
     return `📨 ${r.guestName} was emailed the new details${r.bookerEmail ? " (you are in cc)" : ""}.`;
   } catch (error: any) {

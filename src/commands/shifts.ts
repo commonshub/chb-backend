@@ -15,6 +15,7 @@ import {
   UserSelectMenuBuilder,
 } from "discord.js";
 import { loadGuildFile, loadGuildSettings } from "../lib/utils.ts";
+import { shortLink } from "../lib/short-links.ts";
 import { GoogleCalendarClient } from "../lib/googlecalendar.ts";
 import { getRoomEventsCache, invalidateRoomEventsCache, ensureRoomEventsCacheReady } from "../lib/room-events-cache.ts";
 import { getUserEmail, saveUser, getUser } from "../lib/user-emails.ts";
@@ -2015,7 +2016,7 @@ export async function notifyShiftSignup(p: {
     reason: `Caretaking shift today from ${timeRange(start, end, settings.timezone)}`,
     start,
     end,
-  }).catch((error) => {
+  }).then((l) => (l ? shortLink(l, end) : null)).catch((error) => {
     console.error("[shifts] door link failed:", error?.message || error);
     return null;
   });

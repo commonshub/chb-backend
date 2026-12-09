@@ -30,6 +30,7 @@ import { calendarTermsLine, isEuroToken, ROOM_TOKEN_TERMS, roomFinePrint } from 
 import { recordGuestBooking } from "../lib/guest-bookings.ts";
 import { bookingReason, buildDoorLink } from "../lib/door-link.ts";
 import { roomPassUrl } from "../lib/room-booking.ts";
+import { shortLinks } from "../lib/short-links.ts";
 import { findConflict, MAX_BOOKING_DATES, type Occurrence, occurrencesFor, parseDateList } from "../lib/book-dates.ts";
 
 // Update the /book message. Clicks are acknowledged right away (deferUpdate, see
@@ -99,7 +100,7 @@ async function emailConfirmation(
     ));
     const uids = occurrences.map((o, i) => o.eventId ? `${o.eventId}@commonshub.brussels` : `${bookingId}-${i}@commonshub.brussels`);
     await sendBookingConfirmation({
-      doorLinks,
+      doorLinks: await shortLinks(doorLinks, occurrences.map((o) => o.end)),
       uids,
       roomImageUrl: await fetchRoomImage(product.slug),
       rates: ratesFromPrices(product.price, product.capacity),
@@ -149,7 +150,8 @@ async function guestPassLinks(guestName: string, bookerName: string, product: Pr
   if (!links.some(Boolean)) return `⚠️ No door link could be made for ${guestName} (the door key is not configured): tell a steward.
 
 `;
-  const lines = links.map((l, i) => l ? `🎟️ Pass to share with ${guestName}${occurrences.length > 1 ? ` (${formatShortDate(occurrences[i].start)})` : ""}: <${roomPassUrl(l, product.name)}>` : `⚠️ No door link for ${formatShortDate(occurrences[i].start)}.`);
+  const passes = await shortLinks(links.map((l) => (l ? roomPassUrl(l, product.name) : null)), occurrences.map((o) => o.end));
+  const lines = passes.map((l, i) => l ? `🎟️ Pass to share with ${guestName}${occurrences.length > 1 ? ` (${formatShortDate(occurrences[i].start)})` : ""}: <${l}>` : `⚠️ No door link for ${formatShortDate(occurrences[i].start)}.`);
   return `${lines.join("\n")}\n-# Send it to them privately: it opens the door during the booking (30 minutes before and after).\n\n`;
 }
 
@@ -178,7 +180,7 @@ async function emailSelf(
     ));
     await sendBookingConfirmation({
       forSelf: true,
-      doorLinks,
+      doorLinks: await shortLinks(doorLinks, occurrences.map((o) => o.end)),
       uids: occurrences.map((o, i) => o.eventId ? `${o.eventId}@commonshub.brussels` : `${bookingId}-${i}@commonshub.brussels`),
       roomImageUrl: await fetchRoomImage(product.slug),
       rates: ratesFromPrices(product.price, product.capacity),
