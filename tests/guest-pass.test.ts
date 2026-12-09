@@ -3,6 +3,9 @@
  * window, the purchase order (link before charge), the guest's email, and the record.
  */
 import { expect } from "@std/expect/expect";
+
+// Short links are saved in DATA_DIR: never the real /data.
+Deno.env.set("DATA_DIR", await Deno.makeTempDir());
 import { verifyMessage, Wallet } from "ethers";
 import commands from "../src/commands.json" with { type: "json" };
 import {
@@ -161,9 +164,15 @@ Deno.test("a pass burns the price like a coworking purchase; the guest's name an
   if (r.ok) {
     expect(r.end.getTime() - r.start.getTime()).toBe(5 * 3600000);
     const text = linkMessage(r, GUEST_PASSES["half-day"], new Date("2026-10-22T06:00:00Z"));
-    expect(text).toContain("https://commonshub.brussels/pass#sig=x&pass=half-day");
+    // Short links everywhere the member or the guest can copy one, each to the full signed link.
+    const code = (u: string) => u.split("/").pop()!;
+    expect(r.pageUrl).toMatch(/^https:\/\/commonshub\.brussels\/booking\/[A-Za-z0-9]{8}$/);
+    expect(text).toContain(r.pageUrl);
     expect(text).not.toContain("door.commonshub.brussels/open");
-    expect(calls.email[0].passUrl).toBe("https://commonshub.brussels/pass#sig=x&pass=half-day");
+    expect(calls.email[0].passUrl).toBe(r.pageUrl);
+    expect(calls.email[0].doorLink).toMatch(/^https:\/\/commonshub\.brussels\/booking\/[A-Za-z0-9]{8}$/);
+    // (Where they lead: tests/short-links.test.ts. This pass is long past, so its links are already pruned.)
+    expect(code(r.pageUrl)).not.toBe(code(calls.email[0].doorLink));
     expect(calls.email[0].cost).toBe("Half day: €15 (+ VAT) or 1 token");
     expect(text).toContain("today, 09:00–14:00");
     expect(text).toContain("emailed");

@@ -15,6 +15,7 @@
  * so the signed window is 30 minutes shorter at each end: the link works exactly for the pass.
  */
 import { Client } from "discord.js";
+import { shortLink } from "./short-links.ts";
 import { buildDoorLink, timeRange } from "./door-link.ts";
 import { executePurchase, findShopItem, type PurchaseResult, type ShopItem } from "./shop.ts";
 import { COWORKING_TOKEN_TERMS } from "./token-terms.ts";
@@ -294,6 +295,8 @@ export async function executeGuestPass(p: GuestPassRequest): Promise<GuestPassRe
     return null;
   });
   if (!link) return { ok: false, error: "Door links can't be made right now (the door key is not configured). Nothing was charged; tell a steward." };
+  // What people see and copy: short links (the door link itself stays signed in full behind them).
+  const [pageUrl, shortDoor] = await Promise.all([shortLink(passPageUrl(link, p.item.length), end), shortLink(link, end)]);
 
   const purchase: PurchaseResult = await deps.purchase({
     client: p.client,
@@ -316,8 +319,8 @@ export async function executeGuestPass(p: GuestPassRequest): Promise<GuestPassRe
         hostEmail: p.buyer.email,
         start,
         end,
-        doorLink: link,
-        passUrl: passPageUrl(link, p.item.length),
+        doorLink: shortDoor,
+        passUrl: pageUrl,
         length: p.item.length,
         cost: passCost(p.item),
       });
@@ -347,7 +350,7 @@ export async function executeGuestPass(p: GuestPassRequest): Promise<GuestPassRe
     createdAt: new Date().toISOString(),
   }).catch((error) => console.error("[guest-pass] could not record the pass:", error));
 
-  return { ok: true, link, pageUrl: passPageUrl(link, p.item.length), guest, start, end, hash: purchase.hash, txUri: purchase.txUri, balanceAfter: purchase.balanceAfter, reportUrl: purchase.reportUrl, email };
+  return { ok: true, link, pageUrl, guest, start, end, hash: purchase.hash, txUri: purchase.txUri, balanceAfter: purchase.balanceAfter, reportUrl: purchase.reportUrl, email };
 }
 
 /** The message with the link, for the buyer only (ephemeral reply or DM). */

@@ -1,5 +1,5 @@
 import { expect } from "@std/expect/expect";
-import { CODE_RE, resolveShortLink, shortLink } from "../src/lib/short-links.ts";
+import { CODE_RE, redirectFor, resolveShortLink, shortLink } from "../src/lib/short-links.ts";
 
 Deno.test("a short link leads to the full pass page until a week after the pass", async () => {
   const dir = await Deno.makeTempDir();
@@ -20,4 +20,10 @@ Deno.test("a short link leads to the full pass page until a week after the pass"
   expect(new Set(many).size).toBe(20);
   for (const [i, s] of many.entries()) expect(await resolveShortLink(s.split("/").pop()!, new Date("2026-12-09T11:00:00Z"))).toBe(`${full}&n=${i}`);
   await Deno.remove(dir, { recursive: true });
+});
+
+Deno.test("a pass page learns its short code (to show it in the address bar); a door link goes as is; short links aren't shortened again", async () => {
+  expect(redirectFor("abcdEFGH", "https://commonshub.brussels/pass#name=Leo&sig=0x1")).toBe("https://commonshub.brussels/pass#name=Leo&sig=0x1&s=abcdEFGH");
+  expect(redirectFor("abcdEFGH", "https://door.commonshub.brussels/open?sig=0x1")).toBe("https://door.commonshub.brussels/open?sig=0x1");
+  expect(await shortLink("https://commonshub.brussels/booking/abcdEFGH", new Date())).toBe("https://commonshub.brussels/booking/abcdEFGH");
 });

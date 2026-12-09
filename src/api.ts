@@ -4,7 +4,7 @@
  */
 
 import { burnTokensFrom, getBalance, SupportedChain } from "./lib/blockchain.ts";
-import { resolveShortLink } from "./lib/short-links.ts";
+import { redirectFor, resolveShortLink } from "./lib/short-links.ts";
 import { getAccountAddressFromDiscordUserId } from "./lib/citizenwallet.ts";
 import { GoogleCalendarClient } from "./lib/googlecalendar.ts";
 import { loadGuildFile, loadGuildSettings } from "./lib/utils.ts";
@@ -646,7 +646,9 @@ async function handleRequest(req: Request): Promise<Response> {
     });
   } else if (path.startsWith("/p/") && req.method === "GET") {
     // A short pass link (commonshub.brussels/booking/<code> forwards here): on to the full pass page.
-    const to = await resolveShortLink(path.slice(3));
+    const code = path.slice(3);
+    const target = await resolveShortLink(code);
+    const to = target && redirectFor(code, target);
     return to
       ? new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } })
       : new Response("This link has expired or doesn't exist. Ask whoever sent it for a new one.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });

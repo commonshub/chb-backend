@@ -38,6 +38,7 @@ function newCode(taken: Record<string, Entry>): string {
 
 /** A short link to `url`, working until a week after `until`. On any failure, the full url. */
 export function shortLink(url: string, until: Date, now = new Date()): Promise<string> {
+  if (url.startsWith(`${SHORT_LINK_BASE}/`)) return Promise.resolve(url);
   const run = lock.then(async () => {
     const all = await load();
     for (const [k, e] of Object.entries(all)) if (new Date(e.expiresAt).getTime() < now.getTime()) delete all[k];
@@ -53,6 +54,18 @@ export function shortLink(url: string, until: Date, now = new Date()): Promise<s
     console.error("[short-links] could not shorten, sharing the full link:", e);
     return url;
   });
+}
+
+/** Door links (one per occurrence, null when none could be made), each short until its occurrence ends. */
+export const shortLinks = (links: (string | null)[], ends: Date[]): Promise<(string | null)[]> =>
+  Promise.all(links.map((l, i) => (l ? shortLink(l, ends[i] ?? ends[ends.length - 1]) : Promise.resolve(null))));
+
+/**
+ * Where to send a code's visitor: its link, and for a pass page the code too (`s=` in the
+ * fragment), so the page can show the short address in the browser instead of the long one.
+ */
+export function redirectFor(code: string, url: string): string {
+  return url.includes("#") ? `${url}&s=${code}` : url;
 }
 
 /** Where a code leads, or null (unknown or expired). */

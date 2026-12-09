@@ -8,6 +8,7 @@
  * pass link to share instead (commonshub.brussels/pass#…&pass=room&room=<name>).
  */
 import { Client, TextChannel } from "discord.js";
+import { shortLink } from "./short-links.ts";
 import { buildDoorLink, bookingReason } from "./door-link.ts";
 import { GoogleCalendarClient } from "./googlecalendar.ts";
 import { fetchRoomImage, ratesFromPrices, sendBookingConfirmation } from "./booking-email.ts";
@@ -295,7 +296,7 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
   const common = { uids: [uid], rates: ratesFromPrices(product.price, product.capacity), eventName: title, roomName: product.name, occurrences, priceTotal: price, tokenSymbol: eur ? "EUR" : token.symbol, ...(eur ? { paidText: invoiced ? `${creditsText ? `${creditsText} and ` : ""}€${price.toFixed(2)} incl. VAT, invoice ${paid.hash}` : creditsText } : {}), eventUrl: p.eventUrl, txUrl: txUrl || undefined, bookingId: paid.hash };
   let emailed: boolean | null = null;
   if (guest?.email) {
-    const door = await doorFor(guest.name);
+    const door = await doorFor(guest.name).then((l) => (l ? shortLink(l, end) : null));
     try {
       await deps.email({ ...common, doorLinks: [door], roomImageUrl: await deps.roomImage(product.slug).catch(() => undefined), guestName: guest.name, guestEmail: guest.email, bookerName: p.booker.name, bookerEmail: p.booker.email });
       emailed = true;
@@ -314,7 +315,7 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
       }).catch((error) => console.error("[room-booking] could not record the guest booking:", error));
     }
   } else if (!guest && p.booker.email) {
-    const door = await doorFor(p.booker.name);
+    const door = await doorFor(p.booker.name).then((l) => (l ? shortLink(l, end) : null));
     try {
       await deps.email({ ...common, forSelf: true, doorLinks: [door], roomImageUrl: await deps.roomImage(product.slug).catch(() => undefined), guestName: p.booker.name, guestEmail: p.booker.email, bookerName: p.booker.name });
       emailed = true;
@@ -333,6 +334,6 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
     balanceAfter: paid.balanceAfter,
     invited: created.invited,
     emailed,
-    ...(guestDoor ? { passUrl: roomPassUrl(guestDoor, product.name) } : {}),
+    ...(guestDoor ? { passUrl: await shortLink(roomPassUrl(guestDoor, product.name), end) } : {}),
   };
 }

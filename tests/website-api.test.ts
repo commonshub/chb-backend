@@ -34,6 +34,10 @@ const client = {} as never;
 const post = (endpoint: string, body: Record<string, unknown>, token = TOKEN) =>
   handleWebsiteRequest(new Request(`http://bot/api/website/${endpoint}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ guildId: GUILD, userId: USER, ...body }) }), `/api/website/${endpoint}`, client);
 
+// Short links are saved in DATA_DIR: never the real /data.
+const TEST_DATA_DIR = await Deno.makeTempDir();
+Deno.env.set("DATA_DIR", TEST_DATA_DIR);
+
 async function withEnv(fn: () => Promise<void>) {
   const dir = await Deno.makeTempDir();
   Deno.env.set("WEBSITE_API_TOKEN", TOKEN);
@@ -42,7 +46,7 @@ async function withEnv(fn: () => Promise<void>) {
     await fn();
   } finally {
     Deno.env.delete("WEBSITE_API_TOKEN");
-    Deno.env.delete("DATA_DIR");
+    Deno.env.set("DATA_DIR", TEST_DATA_DIR);
     _setWebsiteDeps();
     _setRoomBookingDeps();
     await Deno.remove(dir, { recursive: true });
@@ -235,7 +239,10 @@ Deno.test("room booking for a guest without email: no email, a pass link to shar
   const r = await executeRoomBooking(roomReq({ guest: { name: "Leo" } }));
   expect(r).toMatchObject({ ok: true, eventId: "ev1", price: 2, emailed: null, balanceAfter: 5 });
   if (!r.ok) throw new Error("expected ok");
-  expect(new URLSearchParams(r.passUrl!.split("#")[1]).get("name")).toBe("Leo");
+  // A short link to share, leading to the pass page with the signed link in its fragment.
+  expect(r.passUrl).toMatch(/^https:\/\/commonshub\.brussels\/booking\/[A-Za-z0-9]{8}$/);
+  const full = await resolveShortLink(r.passUrl!.split("/").pop()!, new Date(0));
+  expect(new URLSearchParams(full!.split("#")[1]).get("name")).toBe("Leo");
   expect(emails).toBe(0);
   expect(burns).toBe(1);
   _setRoomBookingDeps();
@@ -258,7 +265,9 @@ Deno.test("room booking for a guest with email: invited, emailed with the member
   const r = await executeRoomBooking(roomReq({ guest: { name: "Leo", email: "leo@example.org" } }));
   expect(r).toMatchObject({ ok: true, emailed: true });
   expect(invited[0]).toEqual(["leo@example.org", "xavier@example.org"]);
-  expect(sent[0]).toMatchObject({ guestEmail: "leo@example.org", bookerEmail: "xavier@example.org", doorLinks: ["https://door/open?sig=1"], roomName: "Mush Room" });
+  expect(sent[0]).toMatchObject({ guestEmail: "leo@example.org", bookerEmail: "xavier@example.org", roomName: "Mush Room" });
+  // The door link in the email is a short one, to the signed link.
+  expect(await resolveShortLink(sent[0].doorLinks[0].split("/").pop(), new Date(0))).toBe("https://door/open?sig=1");
   expect(recorded).toEqual(["leo@example.org"]);
   _setRoomBookingDeps();
 });
