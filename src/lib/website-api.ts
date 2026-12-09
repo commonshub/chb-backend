@@ -33,6 +33,7 @@ import { addressFinder, discordIds, parseMail, reachable, sendMail } from "./mem
 import { COWORK_MONTHLY_EUR, COWORK_YEARLY_EUR, myCoworkSubscription, subscribeCowork, switchToYearly, unpaidInvoices } from "./cowork-subscription.ts";
 import { activeOn, cancelCreditBooking, type Credits, creditLine, creditMark, creditsOf, coversRoom, logOnCompany, myCreditBookings, recordCreditBooking, split, usedHours, weekOf, withCreditLock } from "./room-credits.ts";
 import { swrCache } from "./swr-cache.ts";
+import { shortLink } from "./short-links.ts";
 import { CANCELLATION_POLICY, cancelBooking, cardPaidInvoiceIds, companyIdOf, coworkLine, addPartner, allCompanies, type CompanyHit, createInvoice, type Invoice, listOrgs, type Org, type PartnerInput, searchCompanies, lookupVat, MEMBER_DISCOUNT, myBookings, type OrgInput, quote, recordBookingEvent, recordCardPayment, roomLine, saveOrg, selfPartner, VAT_RATE } from "./euro-billing.ts";
 import type { GuildSettings, Product, Token } from "../types.ts";
 
@@ -592,7 +593,7 @@ async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | 
       invoice,
       ...(use ? { credits: { hours: use.covered, left: use.leftAfter, perWeek: use.credits.perWeek, organisation: use.credits.companyName } } : {}),
       emailed: guestName ? undefined : r.emailed,
-      ...(guestName ? { guest: { name: guestName, emailed: guestEmail ? r.emailed : null, ...(r.passUrl ? { passUrl: r.passUrl } : {}) } } : {}),
+      ...(guestName ? { guest: { name: guestName, emailed: guestEmail ? r.emailed : null, ...(r.passUrl ? { passUrl: await shortLink(r.passUrl, end) } : {}) } } : {}),
     }),
     charged: true,
   };
@@ -729,7 +730,7 @@ async function guestPass(client: Client, c: Ctx, b: Json): Promise<Answer & { ch
       guest: r.guest,
       start: r.start.toISOString(),
       end: r.end.toISOString(),
-      passUrl: r.pageUrl,
+      passUrl: await shortLink(r.pageUrl, r.end),
       emailed: r.email ? r.email.sent : null,
       balanceAfter: r.balanceAfter,
       txHash: r.hash,
@@ -778,7 +779,7 @@ async function book(client: Client, c: Ctx, b: Json): Promise<Answer & { charged
       txHash: r.hash,
       txUrl: r.txUrl,
       emailed: guestName ? undefined : r.emailed,
-      ...(guestName ? { guest: { name: guestName, emailed: guestEmail ? r.emailed : null, ...(r.passUrl ? { passUrl: r.passUrl } : {}) } } : {}),
+      ...(guestName ? { guest: { name: guestName, emailed: guestEmail ? r.emailed : null, ...(r.passUrl ? { passUrl: await shortLink(r.passUrl, end) } : {}) } } : {}),
     }),
     charged: true,
   };
