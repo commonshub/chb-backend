@@ -4,6 +4,7 @@
  * with or without email).
  */
 import { expect } from "@std/expect/expect";
+import { resolveShortLink } from "../src/lib/short-links.ts";
 import { _setWebsiteDeps, handleWebsiteRequest } from "../src/lib/website-api.ts";
 import { _setRoomBookingDeps, checkRoomRequest, executeRoomBooking, roomPassUrl, roomPrice } from "../src/lib/room-booking.ts";
 import { MEMBER_ROLE_BY_GUILD } from "../src/lib/community-roles.ts";
@@ -119,7 +120,10 @@ Deno.test("guest pass: one requestId, one charge, the same answer on retry (also
     const first = await a.json();
     expect(await b.json()).toEqual(first);
     expect(await c.json()).toEqual(first);
-    expect(first).toMatchObject({ ok: true, guest: "Leo (Xavier's guest)", passUrl: "https://commonshub.brussels/pass#x=1&pass=day", emailed: true, balanceAfter: 5, price: 2 });
+    expect(first).toMatchObject({ ok: true, guest: "Leo (Xavier's guest)", emailed: true, balanceAfter: 5, price: 2 });
+    // A short link to share, leading to the pass page.
+    expect(first.passUrl).toMatch(/^https:\/\/commonshub\.brussels\/booking\/[A-Za-z0-9]{8}$/);
+    expect(await resolveShortLink(first.passUrl.split("/").pop(), new Date(0))).toBe("https://commonshub.brussels/pass#x=1&pass=day");
     expect(first.txUrl).toContain(HASH);
     // A new requestId is a new purchase.
     await post("guestpass", { ...body, requestId: "req-87654321" });
@@ -295,7 +299,8 @@ Deno.test("/api/website/book: a guest booking answers with the guest, emailed or
     baseDeps({ roomBooking: async (p) => ({ ok: true, eventId: "ev9", price: 2, hash: HASH, txUrl: "t", balanceAfter: 5, invited: false, emailed: null, passUrl: p.guest?.email ? undefined : "https://commonshub.brussels/pass#x&pass=room" }) });
     const start = future(12).toISOString(), end = future(14).toISOString();
     const body = await (await post("book", { requestId: "req-book-0003", room: "mushroom", start, end, guestName: "Leo" })).json();
-    expect(body).toMatchObject({ ok: true, room: { slug: "mushroom", name: "Mush Room" }, eventId: "ev9", price: 2, guest: { name: "Leo", emailed: null, passUrl: "https://commonshub.brussels/pass#x&pass=room" } });
+    expect(body).toMatchObject({ ok: true, room: { slug: "mushroom", name: "Mush Room" }, eventId: "ev9", price: 2, guest: { name: "Leo", emailed: null } });
+    expect(await resolveShortLink(body.guest.passUrl.split("/").pop(), new Date(0))).toBe("https://commonshub.brussels/pass#x&pass=room");
     expect(body.title).toBe("Leo (guest of Xavier)");
   });
 });
