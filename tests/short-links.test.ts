@@ -27,3 +27,13 @@ Deno.test("a pass page learns its short code (to show it in the address bar); a 
   expect(redirectFor("abcdEFGH", "https://door.commonshub.brussels/open?sig=0x1")).toBe("https://door.commonshub.brussels/open?sig=0x1");
   expect(await shortLink("https://commonshub.brussels/booking/abcdEFGH", new Date())).toBe("https://commonshub.brussels/booking/abcdEFGH");
 });
+
+Deno.test("passSummary: what and when, never who or the signature", async () => {
+  const { passSummary } = await import("../src/lib/short-links.ts");
+  const url = "https://commonshub.brussels/pass#name=Tree&host=Xavier&reason=guest&timestamp=1&startTime=1796821200&duration=240&pass=half-day&sig=abc";
+  const s = passSummary(url);
+  if (JSON.stringify(s) !== JSON.stringify({ kind: "coworking", length: "half-day", startTime: 1796821200, duration: 240 })) throw new Error(JSON.stringify(s));
+  const room = passSummary("https://commonshub.brussels/pass#name=A&host=B&startTime=1&duration=60&pass=room&room=Ostrom");
+  if (room?.kind !== "room" || room.room !== "Ostrom" || "name" in room) throw new Error(JSON.stringify(room));
+  if (passSummary("https://door.commonshub.brussels/open?name=x&startTime=1&duration=60") !== null) throw new Error("door link");
+});
