@@ -184,7 +184,8 @@ Deno.test("options and availability carry the euro prices", async () => {
   await withWebsite(fakeOdoo().odoo, async () => {
     const o = await (await post("options", {})).json();
     expect(o.eur).toMatchObject({ available: true, memberDiscount: 30, vatRate: 21 });
-    expect(o.eur.cowork["coworking-half-day"]).toMatchObject({ total: 12.71 });
+    // A member: €15 VAT included, 30% off.
+    expect(o.eur.cowork["coworking-half-day"]).toMatchObject({ total: 10.5 });
     const start = new Date(Date.UTC(2030, 0, 8, 8, 0)); // a Tuesday, 09:00 in Brussels
     const a = await (await post("availability", { room: "satoshi", start: start.toISOString(), end: new Date(start.getTime() + 3600000).toISOString() })).json();
     expect(a.eur).toMatchObject({ untaxed: 42, vat: 8.82, total: 50.82 });
@@ -569,4 +570,18 @@ Deno.test("swr cache: instant from memory, refreshed in the background once stal
   expect(await cache.get("k", load)).toBe(3);
   cache.stale("k");
   expect(await cache.get("k", () => Promise.reject(new Error("odoo down")))).toBe(3); // a failed refresh keeps the value
+});
+
+Deno.test("coworking day and half day: the price is VAT included, member discount or not", async () => {
+  const { quote, coworkLine } = await import("../src/lib/euro-billing.ts");
+  for (const [eur, member, total] of [[25, false, 25], [25, true, 17.5], [15, false, 15], [15, true, 10.5]] as const) {
+    const q = quote([coworkLine("Coworking day", eur, member, "today")]);
+    if (q.total !== total || Math.abs(q.untaxed + q.vat - total) > 1e-9) throw new Error(`${eur} member=${member}: ${JSON.stringify(q)}`);
+  }
+});
+
+Deno.test("rooms: before VAT, 21% on top", async () => {
+  const { quote, roomLine } = await import("../src/lib/euro-billing.ts");
+  const q = quote([roomLine("Ostrom", 50, 2, false, "today")]);
+  if (q.untaxed !== 100 || q.vat !== 21 || q.total !== 121) throw new Error(JSON.stringify(q));
 });

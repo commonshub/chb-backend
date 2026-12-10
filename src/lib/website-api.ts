@@ -276,7 +276,7 @@ async function options(c: Ctx): Promise<Answer> {
   });
 }
 
-/** The euro price of a coworking item, before VAT and discount. */
+/** The euro price of a coworking item, VAT included, before the member discount. */
 const coworkEur = (id: string) => (id === "coworking-half-day" ? COWORKING_EUR["half-day"] : COWORKING_EUR["day"]);
 const fmtDay = (d: Date, tz: string) => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: tz });
 const fmtHm = (d: Date, tz: string) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: tz });
