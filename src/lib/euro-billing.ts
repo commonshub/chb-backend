@@ -3,8 +3,11 @@
  * member's organisations (or to themselves), paid now by card (Stripe Checkout, on the website) or
  * later by bank transfer with the invoice's structured communication.
  *
- * Prices are the website's, before VAT; an active member gets MEMBER_DISCOUNT % off, shown as a
- * discount on the invoice line; then 21% VAT.
+ * Room bookings and unlimited coworking: the website's price is before VAT; an active member gets
+ * MEMBER_DISCOUNT % off, shown as a discount on the invoice line; then 21% VAT on top.
+ * A coworking day or half day (and membership) is priced VAT included (Xavier, 2026-12-10): €25 is
+ * what they pay, member discount included. Odoo has no tax-included 21% tax, so its line carries the
+ * price before VAT (€25 / 1.21 = €20.66) with the same 21% tax: the total comes out at the price.
  *
  * Which organisations a member may invoice is kept here, per guild, in invoice-orgs.json
  * (Discord user id → Odoo partner ids): a member only ever sees and edits the ones they added. The
@@ -24,14 +27,19 @@ export const VAT_RATE = 21;
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-export type InvoiceLine = { label: string; quantity: number; unitPrice: number; discount: number };
-export type Quote = { lines: InvoiceLine[]; untaxed: number; vat: number; total: number; discount: number };
+/** unitPrice: before VAT. vatIncluded: priced VAT included (unitPrice is then withoutVat() of it), for the website to show it so. */
+export type InvoiceLine = { label: string; quantity: number; unitPrice: number; discount: number; vatIncluded?: boolean };
 
-/** What a booking costs in euros: before VAT, the member discount, VAT, total. */
+/** The price before VAT of a VAT-included price, to the cent (Odoo's precision): €25 → €20.66. */
+export const withoutVat = (gross: number) => round2(gross / (1 + VAT_RATE / 100));
+export type Quote = { lines: InvoiceLine[]; untaxed: number; vat: number; total: number; discount: number; vatIncluded: boolean };
+
+/** What a booking costs in euros: before VAT, the member discount, VAT, total (VAT per line, like Odoo). */
 export function quote(lines: InvoiceLine[]): Quote {
-  const untaxed = round2(lines.reduce((s, l) => s + round2(l.quantity * l.unitPrice * (1 - l.discount / 100)), 0));
-  const vat = round2(untaxed * VAT_RATE / 100);
-  return { lines, untaxed, vat, total: round2(untaxed + vat), discount: lines[0]?.discount ?? 0 };
+  const nets = lines.map((l) => round2(l.quantity * l.unitPrice * (1 - l.discount / 100)));
+  const untaxed = round2(nets.reduce((a, b) => a + b, 0));
+  const vat = round2(nets.reduce((a, n) => a + round2(n * VAT_RATE / 100), 0));
+  return { lines, untaxed, vat, total: round2(untaxed + vat), discount: lines[0]?.discount ?? 0, vatIncluded: lines.length > 0 && lines.every((l) => l.vatIncluded) };
 }
 
 export const roomLine = (roomName: string, eurPerHour: number, hours: number, member: boolean, when: string): InvoiceLine => ({
@@ -41,10 +49,12 @@ export const roomLine = (roomName: string, eurPerHour: number, hours: number, me
   discount: member ? MEMBER_DISCOUNT : 0,
 });
 
+/** A coworking day or half day: `eur` is VAT included. */
 export const coworkLine = (label: string, eur: number, member: boolean, when: string): InvoiceLine => ({
   label: `${label}, ${when}`,
   quantity: 1,
-  unitPrice: eur,
+  unitPrice: withoutVat(eur),
+  vatIncluded: true,
   discount: member ? MEMBER_DISCOUNT : 0,
 });
 

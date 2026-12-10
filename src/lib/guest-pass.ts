@@ -26,16 +26,16 @@ export type GuestPassLength = "half-day" | "day";
 
 export type GuestPassItem = ShopItem & { hours: number; length: GuestPassLength };
 
-/** Desk coworking in euros, excl. VAT (commonshub.brussels/coworking shows them with "+ VAT"); Xavier set the half day at €15. */
+/** Desk coworking in euros, VAT included (Xavier, 2026-12-10); Xavier set the half day at €15. */
 export const COWORKING_EUR: Record<GuestPassLength, number> = { "half-day": 15, "day": 25 };
 
 /** The pass page on the website: commonshub.brussels/pass#<signed door-link parameters>&pass=<length>. */
 export const PASS_PAGE_URL = "https://commonshub.brussels/pass";
 
-/** The cost line of a pass: "Half day: €15 (+ VAT) or 1 token", "Full day: €25 (+ VAT) or 2 tokens". */
+/** The cost line of a pass: "Half day: €15 (VAT incl.) or 1 token", "Full day: €25 (VAT incl.) or 2 tokens". */
 export function passCost(item: Pick<GuestPassItem, "length" | "price">): string {
   const t = `${item.price} token${item.price === 1 ? "" : "s"}`;
-  return `${item.length === "day" ? "Full day" : "Half day"}: €${COWORKING_EUR[item.length]} (+ VAT) or ${t}`;
+  return `${item.length === "day" ? "Full day" : "Half day"}: €${COWORKING_EUR[item.length]} (VAT incl.) or ${t}`;
 }
 
 /**
