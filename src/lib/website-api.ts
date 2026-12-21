@@ -177,7 +177,7 @@ export function _setWebsiteDeps(next?: Partial<Deps>) {
 }
 
 /** member is null for a test user (test: true), whose odoo is the test copy. */
-type Ctx = { guildId: string; userId: string; member: GuildMember | null; name: string; email?: string; settings: GuildSettings; token: Token; odoo: OdooCall | null; test: boolean; odooUrl: string };
+type Ctx = { guildId: string; userId: string; member: GuildMember | null; name: string; email?: string; settings: GuildSettings; token: Token; odoo: OdooCall | null; test: boolean; odooUrl: string; websiteMember?: boolean };
 
 async function testContext(body: Json): Promise<Ctx | Answer> {
   const guildId = typeof body.guildId === "string" ? body.guildId : "";
@@ -281,7 +281,7 @@ const coworkEur = (id: string) => (id === "coworking-half-day" ? COWORKING_EUR["
 const fmtDay = (d: Date, tz: string) => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: tz });
 const fmtHm = (d: Date, tz: string) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: tz });
 /** Members (and test users, who stand for one) get the member price; someone signed in by email doesn't. */
-const memberPrice = (c: Ctx) => !!c.member || c.test;
+const memberPrice = (c: Ctx) => !!c.member || c.test || !!c.websiteMember;
 const roomEurLine = (c: Ctx, product: Product, start: Date, end: Date, tz: string) =>
   roomLine(product.name, eurPricePerHour(product) ?? 0, (end.getTime() - start.getTime()) / 3600000, memberPrice(c), `${fmtDay(start, tz)} ${fmtHm(start, tz)}–${fmtHm(end, tz)}`);
 
@@ -491,6 +491,7 @@ async function payBook(client: Client, c: Ctx, b: Json): Promise<Answer & { char
   const title = str(b, "title", 100) ?? (guestName ? `${guestName} (guest of ${c.name})` : "Room booking");
   if (isNaN(end.getTime() - start.getTime()) || end <= start) return fail("Choose a valid time.");
   const notes = str(b, "notes", 1000);
+  const options = str(b, "options", 300);
   if (c.test) {
     const invoiceFor = () =>
       createInvoice(odoo, {
@@ -506,14 +507,14 @@ async function payBook(client: Client, c: Ctx, b: Json): Promise<Answer & { char
   }
   // Their organisation's room credits, when it has some for this room that week (lib/room-credits.ts).
   const credits = typeof to === "number" ? await creditsFor(c, odoo, to, product, start) : null;
-  if (!credits) return await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, null);
+  if (!credits) return await payBookWith(client, c, odoo, to, product, start, end, title, { notes, options }, guestName, guestEmail, null);
   return await withCreditLock(credits.companyId, async () => {
     const hours = (end.getTime() - start.getTime()) / 3600000;
     const used = await creditsUsed(c, credits, start).catch(() => null);
     if (used === null) return fail("We couldn't check your organisation's room credits right now. Nothing was booked; please try again.", 503);
     const s = split(credits.perWeek, used, hours);
-    if (s.covered <= 0) return await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, null);
-    const r = await payBookWith(client, c, odoo, to, product, start, end, title, notes, guestName, guestEmail, { credits, ...s });
+    if (s.covered <= 0) return await payBookWith(client, c, odoo, to, product, start, end, title, { notes, options }, guestName, guestEmail, null);
+    const r = await payBookWith(client, c, odoo, to, product, start, end, title, { notes, options }, guestName, guestEmail, { credits, ...s });
     if (r.body.ok) {
       const when = `${fmtDay(start, tz)} ${fmtHm(start, tz)}–${fmtHm(end, tz)}`;
       const inv = r.body.invoice as Invoice | null | undefined;
@@ -542,7 +543,7 @@ async function creditsUsed(c: Ctx, credits: Credits, at: Date): Promise<number> 
 
 type CreditUse = { credits: Credits; covered: number; overflow: number; leftAfter: number };
 
-async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | "self", product: Product, start: Date, end: Date, title: string, notes: string | undefined, guestName: string | undefined, guestEmail: string | undefined, use: CreditUse | null): Promise<Answer & { charged?: boolean }> {
+async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | "self", product: Product, start: Date, end: Date, title: string, extra: { notes?: string; options?: string }, guestName: string | undefined, guestEmail: string | undefined, use: CreditUse | null): Promise<Answer & { charged?: boolean }> {
   const tz = c.settings.guild?.timezone || "Europe/Brussels";
   const when = `${fmtDay(start, tz)} ${fmtHm(start, tz)}–${fmtHm(end, tz)}`;
   let invoice: Invoice | null = null;
@@ -566,7 +567,8 @@ async function payBookWith(client: Client, c: Ctx, odoo: OdooCall, to: number | 
     start,
     end,
     title,
-    ...(notes ? { notes } : {}),
+    ...(extra.notes ? { notes: extra.notes } : {}),
+    ...(extra.options ? { options: extra.options } : {}),
     ...(guestName ? { guest: { name: guestName, ...(guestEmail ? { email: guestEmail } : {}) } } : {}),
     via: "website",
     ...(use ? { credits: { hours: use.covered, line: creditLine(use.credits, use.covered, use.leftAfter), mark: creditMark(use.credits.companyId, use.covered) } } : {}),
@@ -761,6 +763,7 @@ async function book(client: Client, c: Ctx, b: Json): Promise<Answer & { charged
     end,
     title: str(b, "title", 100) ?? (guestName ? `${guestName} (guest of ${c.name})` : "Room booking"),
     ...(str(b, "notes", 1000) ? { notes: str(b, "notes", 1000) } : {}),
+    ...(str(b, "options", 300) ? { options: str(b, "options", 300) } : {}),
     ...(guestName ? { guest: { name: guestName, ...(guestEmail ? { email: guestEmail } : {}) } } : {}),
     via: "website",
   });
@@ -839,6 +842,9 @@ export async function handleWebsiteRequest(req: Request, path: string, client: C
   try {
     const c = await context(client, body);
     if (isAnswer(c)) return reply(c);
+    // The website knows memberships the bot doesn't (paid by card or transfer, a member
+    // organisation's contacts, the organisation invoiced): it says when the member price applies.
+    if (body.memberPrice === true) c.websiteMember = true;
     if (body.emailUser !== undefined && ["cowork", "guestpass", "book"].includes(endpoint)) return reply(fail("Signed in with an email address: pay in euros.", 403));
     if (c.test && ["cowork", "guestpass", "book"].includes(endpoint)) return reply(fail("You're signed in as a test user: pay in euros.", 403));
     if (endpoint === "options") return reply(await options(c));

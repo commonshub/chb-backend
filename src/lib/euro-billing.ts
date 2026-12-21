@@ -24,6 +24,16 @@ import { likeLiteral, type OdooCall } from "./odoo.ts";
 
 export const MEMBER_DISCOUNT = 30;
 export const VAT_RATE = 21;
+/** Days to pay an invoice by bank transfer (Xavier, 2026-12-21): the due date is this many days after the invoice date. */
+export const PAYMENT_DAYS = 14;
+
+/** An invoice made now: its date (today in Brussels) and when it is due, PAYMENT_DAYS later. */
+export function invoiceDates(now = new Date()): { invoice_date: string; invoice_date_due: string } {
+  const today = now.toLocaleDateString("en-CA", { timeZone: "Europe/Brussels" });
+  const due = new Date(`${today}T12:00:00Z`);
+  due.setUTCDate(due.getUTCDate() + PAYMENT_DAYS);
+  return { invoice_date: today, invoice_date_due: due.toISOString().slice(0, 10) };
+}
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -667,6 +677,8 @@ export async function createInvoice(odoo: OdooCall, p: {
       journal_id: salesJournal(),
       partner_id: billing?.id ?? partnerId,
       ref: p.ref,
+      // No payment term (none of our partners has one): Odoo keeps the due date we set.
+      ...invoiceDates(),
       invoice_line_ids: p.lines.map((l) => [0, 0, { name: l.label, quantity: l.quantity, price_unit: l.unitPrice, discount: l.discount, account_id: account, tax_ids: [[6, 0, [tax]]] }]),
     }],
   })) as number[];

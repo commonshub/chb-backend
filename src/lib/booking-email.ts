@@ -279,6 +279,10 @@ export interface BookingEmailDetails {
   doorLinks?: (string | null)[];
   /** The booker booked for themselves: the email is their own record, not a note to a guest. */
   forSelf?: boolean;
+  /** What they told us when booking: how many people, the options, their notes. */
+  notes?: string;
+  /** A booking made on the website: the hub (hello@) is in cc. */
+  ccHub?: boolean;
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -371,6 +375,7 @@ export function buildBookingEmail(d: BookingEmailDetails, costs: MonthlyCosts): 
       <div><strong>When:</strong> ${dates.map(esc).join("<br>")}</div>
       <div><strong>Where:</strong> ${esc(HUB.address)} (right in front of Brussels Central Station)</div>
       ${kind === "cancelled" ? "" : `<div><strong>Paid:</strong> ${esc(paid)}</div>`}
+      ${d.notes ? `<div><strong>Details:</strong> ${d.notes.split("\n").map(esc).join("<br>")}</div>` : ""}
       ${self ? "" : `<div><strong>Booked by:</strong> ${esc(d.bookerName)}${d.bookerEmail ? ` (${esc(d.bookerEmail)}, in cc)` : ""}</div>`}
       ${d.eventUrl ? `<div><strong>Event page:</strong> <a href="${esc(d.eventUrl)}" style="color:#b83500">${esc(d.eventUrl)}</a></div>` : ""}
       ${previousLine ? `<div style="margin-top:6px;color:#5d625e">${esc(previousLine)}</div>` : ""}
@@ -413,6 +418,7 @@ ${kind === "cancelled" ? `<!-- cancelled: no further sections -->` : `
     `When: ${dates.join("; ")}`,
     `Where: ${HUB.address} (right in front of Brussels Central Station)`,
     ...(kind === "cancelled" ? [] : [`Paid: ${paid}`]),
+    ...(d.notes ? [`Details: ${d.notes.split("\n").join("; ")}`] : []),
     ...(self ? [] : [`Booked by: ${d.bookerName}${d.bookerEmail ? ` (${d.bookerEmail}, in cc)` : ""}`]),
     ...(d.eventUrl ? [`Event page: ${d.eventUrl}`] : []),
     ...(previousLine ? [previousLine] : []),
@@ -440,6 +446,13 @@ ${kind === "cancelled" ? `<!-- cancelled: no further sections -->` : `
   return { subject, html, text };
 }
 
+/** Who is in cc: the booker when booking for a guest, and the hub for a booking made on the website. */
+export function bookingCc(d: Pick<BookingEmailDetails, "guestEmail" | "bookerEmail" | "ccHub">): string[] {
+  const to = d.guestEmail.toLowerCase();
+  const cc = [d.bookerEmail, d.ccHub ? HUB.replyTo : undefined].filter((e): e is string => !!e && e.toLowerCase() !== to);
+  return [...new Set(cc.map((e) => e.toLowerCase()))];
+}
+
 /** Build and send a confirmation, change or cancellation email. Throws on failure; callers decide what to tell the booker. */
 export async function sendBookingConfirmation(d: BookingEmailDetails): Promise<{ id: string }> {
   const apiKey = getEnv("RESEND_API_KEY");
@@ -464,7 +477,7 @@ export async function sendBookingConfirmation(d: BookingEmailDetails): Promise<{
     body: JSON.stringify({
       from: HUB.from,
       to: [d.guestEmail],
-      ...(d.bookerEmail && d.bookerEmail.toLowerCase() !== d.guestEmail.toLowerCase() ? { cc: [d.bookerEmail] } : {}),
+      ...(bookingCc(d).length ? { cc: bookingCc(d) } : {}),
       reply_to: d.bookerEmail ? [d.bookerEmail] : [HUB.replyTo],
       subject,
       html,
