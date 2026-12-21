@@ -64,6 +64,15 @@ export function roomPassUrl(doorLink: string, roomName: string): string {
   return `${PASS_PAGE_URL}#${q.toString()}`;
 }
 
+/** Options a steward has to prepare or be there for (Xavier, 2026-12-21). */
+const STEWARD_OPTIONS = /coffee|tea|catering/i;
+
+/** The calendar's first line when the booking needs a steward: which of its options do. */
+export function stewardLine(options: string | undefined): string {
+  const picked = (options ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  return picked.some((o) => STEWARD_OPTIONS.test(o)) ? `🙋 Steward needed (${picked.join(", ")})\n\n` : "";
+}
+
 export type RoomBookingRequest = {
   client: Client | null;
   guildId: string;
@@ -76,6 +85,8 @@ export type RoomBookingRequest = {
   title: string;
   /** What the booker told us on the website: how many people, options, notes. Written into the event. */
   notes?: string;
+  /** The options they picked on the website ("Coffee & tea, Catering"): some need a steward there. */
+  options?: string;
   guest?: { name: string; email?: string };
   eventUrl?: string;
   via: "website";
@@ -250,7 +261,7 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
   }
 
   const now = new Date();
-  const description = `Booked by ${p.booker.name}${onDiscord ? ` (@${p.booker.username})` : ""}${guest ? ` on behalf of ${guest.name} (guest)` : ""} on the website on ${dayLabel(now, tz)} at ${hm(now, tz)} for ${amount}\n` +
+  const description = stewardLine(p.options) + `Booked by ${p.booker.name}${onDiscord ? ` (@${p.booker.username})` : ""}${guest ? ` on behalf of ${guest.name} (guest)` : ""} on the website on ${dayLabel(now, tz)} at ${hm(now, tz)} for ${amount}\n` +
     (p.notes ? `\n${p.notes}\n\n` : "") +
     (p.credits ? `${p.credits.line}\n${p.credits.mark}\n` : "") +
     (invoiced ? `Paid in euros: invoice ${paid.hash}, €${price.toFixed(2)} incl. VAT.\n` : eur ? "" : `${calendarPaidLine(price, token.symbol)}${calendarTermsLine(token.symbol)}`) +
@@ -293,7 +304,7 @@ export async function executeRoomBooking(p: RoomBookingRequest): Promise<RoomBoo
   // Emails: the guest (booker in cc), or the booker's own record. Same email as /book.
   const uid = created.eventId ? `${created.eventId}@commonshub.brussels` : `${paid.hash.replace(/[^\w-]/g, "-")}-0@commonshub.brussels`;
   const occurrences = [{ start, end }];
-  const common = { uids: [uid], rates: ratesFromPrices(product.price, product.capacity), eventName: title, roomName: product.name, occurrences, priceTotal: price, tokenSymbol: eur ? "EUR" : token.symbol, ...(eur ? { paidText: invoiced ? `${creditsText ? `${creditsText} and ` : ""}€${price.toFixed(2)} incl. VAT, invoice ${paid.hash}` : creditsText } : {}), eventUrl: p.eventUrl, txUrl: txUrl || undefined, bookingId: paid.hash };
+  const common = { ...(p.notes ? { notes: p.notes } : {}), ccHub: true, uids: [uid], rates: ratesFromPrices(product.price, product.capacity), eventName: title, roomName: product.name, occurrences, priceTotal: price, tokenSymbol: eur ? "EUR" : token.symbol, ...(eur ? { paidText: invoiced ? `${creditsText ? `${creditsText} and ` : ""}€${price.toFixed(2)} incl. VAT, invoice ${paid.hash}` : creditsText } : {}), eventUrl: p.eventUrl, txUrl: txUrl || undefined, bookingId: paid.hash };
   let emailed: boolean | null = null;
   if (guest?.email) {
     const door = await doorFor(guest.name).then((l) => (l ? shortLink(l, end) : null));

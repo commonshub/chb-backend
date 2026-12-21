@@ -124,6 +124,9 @@ Deno.test("the invoice: RCC journal, account 700003, 21% services tax, discount 
     const create = calls.find((c) => c.model === "account.move" && c.method === "create")!;
     const vals = (create.args.vals_list as Record<string, unknown>[])[0];
     expect(vals).toMatchObject({ move_type: "out_invoice", journal_id: 11, partner_id: saved.org.billing!.id });
+    // 14 days to pay: the due date is set on the invoice, two weeks after its date.
+    const days = (Date.parse(vals.invoice_date_due as string) - Date.parse(vals.invoice_date as string)) / 86400000;
+    expect(days).toBe(14);
     expect((vals.invoice_line_ids as unknown[][])[0][2]).toEqual({ name: "Satoshi Room, Tue 17 Nov 08:30–09:30", quantity: 1, price_unit: 60, discount: 30, account_id: 555, tax_ids: [[6, 0, [163]]] });
     expect(calls.some((c) => c.model === "account.move" && c.method === "action_post")).toBe(true);
 
@@ -377,6 +380,21 @@ Deno.test("emailUser: not a member, so no member price", async () => {
     const start = new Date(Date.UTC(2030, 0, 8, 8, 0));
     const a = await (await as("availability", { room: "satoshi", start: start.toISOString(), end: new Date(start.getTime() + 3600000).toISOString() })).json();
     expect(a.eur).toMatchObject({ untaxed: 60, total: 72.6 });
+  });
+});
+
+Deno.test("emailUser: a member by the website's records (or invoicing a member organisation) gets the member price", async () => {
+  const { odoo, partners } = fakeOdoo();
+  partners[1276] = { id: 1276, name: "Barbara", email: "barbara@donut.example", is_company: false, vat: false, street: false, zip: false, city: false, country_code: false, type: "contact", parent_id: false, active: true };
+  await withWebsite(odoo, async () => {
+    const as = (endpoint: string, body: Record<string, unknown>) => post(endpoint, { userId: undefined, emailUser: { email: "barbara@donut.example" }, memberPrice: true, ...body });
+    expect(await (await as("options", {})).json()).toMatchObject({ eurOnly: true, eur: { memberDiscount: 30 } });
+    const start = new Date(Date.UTC(2030, 0, 8, 8, 0));
+    const a = await (await as("availability", { room: "satoshi", start: start.toISOString(), end: new Date(start.getTime() + 3600000).toISOString() })).json();
+    expect(a.eur).toMatchObject({ untaxed: 42, total: 50.82 });
+    // Only `true` counts.
+    const no = await (await post("options", { userId: undefined, emailUser: { email: "barbara@donut.example" }, memberPrice: "yes" })).json();
+    expect(no).toMatchObject({ eur: { memberDiscount: 0 } });
   });
 });
 
