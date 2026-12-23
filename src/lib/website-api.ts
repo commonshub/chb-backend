@@ -853,7 +853,11 @@ export async function handleWebsiteRequest(req: Request, path: string, client: C
     if (endpoint === "account") return reply(await account(c));
     if (endpoint === "unpaid") return reply(await unpaid(c));
     if (endpoint === "switchyearly") return reply(await switchYearly(c));
-    if (endpoint === "history") return reply(ok({ euros: await euroHistory(c.odoo, { email: c.email, discordId: c.member ? c.userId : undefined, stripe: !c.test }) }));
+    if (endpoint === "history") {
+      let incomplete = false;
+      const euros = await euroHistory(c.odoo, { email: c.email, discordId: c.member ? c.userId : undefined, stripe: !c.test }, () => (incomplete = true));
+      return reply(ok({ euros, ...(incomplete ? { incomplete } : {}) }));
+    }
     if (endpoint === "subscribecowork") return reply(await subscribeCoworkEndpoint(c, body));
     if (endpoint === "org") return reply(await org(c, body));
     if (endpoint === "partner") return reply(await partner(c, body));

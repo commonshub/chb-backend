@@ -22,6 +22,32 @@ export class OdooError extends Error {
   }
 }
 
+/**
+ * Odoo refuses calls that come too fast (429 "Rate limit exceeded"), and one dashboard asks for
+ * several things at once. So: a few calls at a time, and a refused one is asked again a moment
+ * later (it never ran, so that is safe for writes too).
+ */
+const MAX_AT_ONCE = 4;
+const RETRY_429_MS = [500, 1_000, 2_000, 4_000];
+let running = 0;
+const waiting: Array<() => void> = [];
+async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= MAX_AT_ONCE) await new Promise<void>((go) => waiting.push(go));
+  else running++;
+  try {
+    return await work();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // takes over this place
+    else running--;
+  }
+}
+let pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** For tests. */
+export function _setOdooPause(fn?: (ms: number) => Promise<void>) {
+  pause = fn ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+}
+
 /** The JSON-2 caller for the configured database. */
 export function odooFromEnv(fetcher: typeof fetch = fetch): OdooCall {
   return odooCaller((getEnv("ODOO_URL") || "").replace(/\/$/, ""), getEnv("ODOO_DB") || "", getEnv("ODOO_API_KEY") || "", fetcher);
@@ -30,13 +56,24 @@ export function odooFromEnv(fetcher: typeof fetch = fetch): OdooCall {
 function odooCaller(url: string, db: string, key: string, fetcher: typeof fetch): OdooCall {
   return async (model, method, args = {}) => {
     if (!url || !db || !key) throw new OdooError("Odoo is not configured", 503);
-    const res = await fetcher(`${url}/json/2/${model}/${method}`, {
-      method: "POST",
-      headers: { Authorization: `bearer ${key}`, "X-Odoo-Database": db, "Content-Type": "application/json" },
-      body: JSON.stringify(args),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await res.text();
+    const ask = () =>
+      inTurn(async () => {
+        const res = await fetcher(`${url}/json/2/${model}/${method}`, {
+          method: "POST",
+          headers: { Authorization: `bearer ${key}`, "X-Odoo-Database": db, "Content-Type": "application/json" },
+          body: JSON.stringify(args),
+          signal: AbortSignal.timeout(30_000),
+        });
+        return { res, text: await res.text() };
+      });
+    let { res, text } = await ask();
+    for (const wait of RETRY_429_MS) {
+      if (res.status !== 429) break;
+      const asked = Number(res.headers.get("retry-after")) * 1000;
+      // A little apart from each other, or they would all come back together.
+      await pause(Math.min(asked > 0 ? asked : wait, 5_000) + Math.random() * 300);
+      ({ res, text } = await ask());
+    }
     let body: unknown = null;
     try {
       body = text ? JSON.parse(text) : null;

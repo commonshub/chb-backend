@@ -13,19 +13,28 @@ export type EuroTx = { at: string; amount: number; description: string };
 const MAX = 50;
 const firstLine = (s: unknown) => (typeof s === "string" ? s.split("\n")[0].trim().slice(0, 140) : "");
 
-/** Their own contacts: every person contact with that email, and the one linked to their Discord account. */
+/**
+ * Their own contacts: every person contact with that email, and the one linked to their Discord
+ * account. Neither? Then the contact with that email even if Odoo has it as a company: some
+ * people's own contact is ticked as one, and it is who they sign in as.
+ */
 export async function personContacts(odoo: OdooCall, p: { email?: string; discordId?: string }): Promise<number[]> {
   const ids = new Set<number>();
+  const companies: number[] = [];
   const email = p.email?.trim().toLowerCase();
   if (email) {
-    const found = (await odoo("res.partner", "search_read", { domain: [["email", "=ilike", likeLiteral(email)], ["is_company", "=", false]], fields: ["id", "email"], limit: 10 })) as { id: number; email: string | false }[];
-    for (const c of found) if (typeof c.email === "string" && c.email.trim().toLowerCase() === email) ids.add(c.id);
+    const found = (await odoo("res.partner", "search_read", { domain: [["email", "=ilike", likeLiteral(email)]], fields: ["id", "email", "is_company"], limit: 10 })) as { id: number; email: string | false; is_company?: boolean }[];
+    for (const c of found) {
+      if (typeof c.email !== "string" || c.email.trim().toLowerCase() !== email) continue;
+      if (c.is_company) companies.push(c.id);
+      else ids.add(c.id);
+    }
   }
   if (p.discordId) {
     const linked = (await odoo("res.partner", "search_read", { domain: [["x_discord_id", "=", p.discordId]], fields: ["id"], limit: 5 })) as { id: number }[];
     for (const c of linked) ids.add(c.id);
   }
-  return [...ids];
+  return ids.size ? [...ids] : companies.slice(0, 1);
 }
 
 /** Paid (or partly paid) customer invoices and refunds of those contacts, newest first. */
@@ -82,11 +91,11 @@ export async function stripeHistory(email: string | undefined, fetcher: typeof f
   return out;
 }
 
-/** Both, newest first, at most 50. */
-export async function euroHistory(odoo: OdooCall | null, p: { email?: string; discordId?: string; stripe: boolean }): Promise<EuroTx[]> {
+/** Both, newest first, at most 50. `onError`: one of the two couldn't be read, so the list isn't complete. */
+export async function euroHistory(odoo: OdooCall | null, p: { email?: string; discordId?: string; stripe: boolean }, onError: () => void = () => {}): Promise<EuroTx[]> {
   const [fromOdoo, fromStripe] = await Promise.all([
-    odoo ? personContacts(odoo, p).then((ids) => odooHistory(odoo, ids)).catch((e) => (console.error("[euro-history] odoo:", e), [] as EuroTx[])) : Promise.resolve([] as EuroTx[]),
-    p.stripe ? stripeHistory(p.email).catch((e) => (console.error("[euro-history] stripe:", e), [] as EuroTx[])) : Promise.resolve([] as EuroTx[]),
+    odoo ? personContacts(odoo, p).then((ids) => odooHistory(odoo, ids)).catch((e) => (console.error("[euro-history] odoo:", e), onError(), [] as EuroTx[])) : Promise.resolve([] as EuroTx[]),
+    p.stripe ? stripeHistory(p.email).catch((e) => (console.error("[euro-history] stripe:", e), onError(), [] as EuroTx[])) : Promise.resolve([] as EuroTx[]),
   ]);
   return [...fromOdoo, ...fromStripe].sort((a, b) => b.at.localeCompare(a.at)).slice(0, MAX);
 }
