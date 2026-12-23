@@ -11,11 +11,11 @@ Deno.test("Odoo: a call refused for coming too fast is asked again, a few at a t
   _setOdooPause(() => Promise.resolve());
   let calls = 0, open = 0, most = 0;
   const fetcher = async () => {
-    calls++;
+    const n = ++calls;
     most = Math.max(most, ++open);
     await new Promise((r) => setTimeout(r, 1));
     open--;
-    return calls <= 5 ? tooFast() : new Response("[1]");
+    return n <= 5 ? tooFast() : new Response("[1]");
   };
   const odoo = odooFromEnv(fetcher as typeof fetch);
   const all = await Promise.all(Array.from({ length: 12 }, () => odoo("res.partner", "search")));
